@@ -15,7 +15,7 @@ const ICON = {
 
 /* ---------- Storage: everything stays in this browser ---------- */
 let db = null, acts = [], storeBad = false;
-const settings = { goal: 0, voice: true, hide: 200, tiles: true, sport: 'run', hint: true };
+const settings = { goal: 0, voice: true, hide: 200, tiles: true, sport: 'run', hint: true, size: 'post' };
 const done = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 function openDb() {
   return new Promise((ok, no) => {
@@ -261,19 +261,19 @@ async function recover() {
 
 /* ---------- Home ---------- */
 function home() {
-  const mine = real(), now = Date.now(), w = Core.weeks(mine, now, 1)[0], n = Core.streak(mine, now), days = Array(7).fill(0), today = (new Date().getDay() + 6) % 7;
-  for (const a of mine) if (Core.weekStart(a.start) === w.at) days[(new Date(a.start).getDay() + 6) % 7] += a.sum.dist;
+  const mine = real(), now = Date.now(), w = Core.weeks(mine, now, 1)[0], n = Core.streak(mine, now), days = weekDays(mine, w.at), today = (new Date().getDay() + 6) % 7;
   const top = Math.max(1000, ...days), g = settings.goal * 1000, rest = g - w.dist;
   page.innerHTML = `<header class="top"><h1 class="logo">${ICON.logo}Tara</h1><a class="icon" href="#/settings" aria-label="Settings">${ICON.gear}</a></header>
   ${storeBad ? '<p class="card err">This browser does not let Tara save anything. Private mode can cause this. Open Tara in a normal window before you record.</p>' : ''}
   <section class="week"><p>This week</p><div class="line"><b class="num">${Core.km(w.dist, 1)}</b><span>km</span><span class="soft">${w.n ? `${w.n} ${w.n === 1 ? 'activity' : 'activities'}, ${long(w.moving)}` : 'Nothing yet'}</span></div>
     ${g ? `<div class="bar" role="progressbar" aria-label="Weekly goal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.round(w.dist / g * 100))}"><i style="width:${Math.min(100, w.dist / g * 100)}%"></i></div><p class="soft small" style="margin-top:8px">${rest > 0 ? `${(Math.ceil(rest / 100) / 10).toFixed(1)} km left of your ${settings.goal} km goal` : `You reached your ${settings.goal} km goal`}</p>` : ''}
     <div class="days">${days.map((d, i) => `<div class="${i === today ? 'now' : ''}"><i><b style="height:${d ? Math.max(8, d / top * 100) : 0}%"></b></i>${'MTWTFSS'[i]}</div>`).join('')}</div>
-    ${n > 1 ? `<p style="margin-top:14px">${n} weeks in a row</p>` : ''}</section>
+    ${w.n ? `<div class="foot"><span>${n > 1 ? `${n} weeks in a row` : ''}</span><button type="button" id="shareWeek">Share week</button></div>` : n > 1 ? `<p style="margin-top:14px">${n} weeks in a row</p>` : ''}</section>
   ${IOS && !INSTALLED && settings.hint ? `<section class="card"><h2>Put Tara on your Home Screen first</h2><p class="soft gap">In Safari, tap Share, then Add to Home Screen, and open it from there. iPhone can delete the data of a website that you do not open for a week. The app on your Home Screen keeps its own data and starts empty, so do this before your first recording.</p><div class="row gap"><button type="button" class="btn plain" id="hint">Hide this</button></div></section>` : ''}
   ${acts.length ? `<div class="head"><h2>Activities</h2><button type="button" id="add">Add</button></div><ul class="acts">${acts.slice(0, shown).map(item).join('')}</ul>${acts.length > shown ? '<div class="row gap"><button type="button" class="btn plain" id="more">Show more</button></div>' : ''}`
     : `<section class="card empty"><h2>Your first activity starts here</h2><p class="soft">Record a run, a ride or a walk. Tara measures the route, distance and pace, and keeps them on this device.</p><div class="row"><a class="btn" href="#/record">Record</a><button type="button" class="btn plain" id="add">Add an old one</button></div><div class="row"><button type="button" class="btn plain" id="sample">See an example</button></div></section>`}`;
   $('#hint') && ($('#hint').onclick = () => { settings.hint = false; saveSettings(); home(); });
+  $('#shareWeek') && ($('#shareWeek').onclick = () => shareWeek(w, mine));
   $('#add').onclick = addMenu;
   $('#more') && ($('#more').onclick = () => { shown += 30; home(); });
   $('#sample') && ($('#sample').onclick = async () => { const a = example(); try { await saveAct(a); location.hash = '#/a/' + a.id; } catch { note('The example could not be saved.'); } });
@@ -358,7 +358,7 @@ function detail(id) {
   if (hasMap) {
     const m = makeMap($('#map')), l = drawRoute(m, a.segs); m.fitBounds(l[1].getBounds(), { padding: [26, 26], maxZoom: 17 }); m.scrollWheelZoom.disable();
     const box = $('#charts'); if (box) charts(box, rows, a, (lat, lon) => { if (mark) mark.setLatLng([lat, lon]); else mark = dot([lat, lon]).addTo(m); });
-    $('#share').onclick = () => sharePic(a);
+    $('#share').onclick = () => shareAct(a);
     $('#gpx').onclick = () => give(new Blob([Core.toGPX(a)], { type: 'application/gpx+xml' }), fileName(a) + '.gpx');
   }
   $('#edit').onclick = () => form(a);
@@ -388,36 +388,69 @@ function charts(box, rows, a, move) {
   $$('.chart', box).forEach(c => { const f = e => { if (e.type === 'pointermove' && e.pointerType === 'mouse' ? false : e.type === 'pointermove' && !e.buttons) return; const b = c.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W; show(Math.max(0, Math.min(N, Math.round((x - pad) / (W - pad) * N)))); }; c.addEventListener('pointerdown', f); c.addEventListener('pointermove', f); });
 }
 
-/* ---------- Picture to share ---------- */
-async function sharePic(a) {
-  const looks = { night: ['#10151c', '#ffcf1f', '#f2f5f8', '#a9b6c6'], blue: ['#1747e6', '#ffcf1f', '#ffffff', '#d5deff'], yellow: ['#ffcf1f', '#10151c', '#10151c', '#4a3f10'] };
+/* ---------- Pictures to share ---------- */
+const LOOKS = { night: ['#10151c', '#ffcf1f', '#f2f5f8', '#a9b6c6', '#2c3643'], blue: ['#1747e6', '#ffcf1f', '#ffffff', '#d5deff', '#3d66ee'], yellow: ['#ffcf1f', '#10151c', '#10151c', '#4a3f10', '#e3b400'] };
+const F = '"Barlow Condensed"', B = 'Barlow';
+/* p: title, sub (the line below it), big (distance in m), cells ([value, label], up to 3), art(ctx, box, colors), file, text (shown in the window) */
+function sharePic(p) {
   let look = 'night', photo = null, blob = null, turn = 0, url = '';
-  openDlg(`<h2>Share picture</h2><img alt="Your activity as a picture" id="pic" width="1080" height="1350">${pick('look', [['night', 'Night'], ['blue', 'Blue'], ['yellow', 'Yellow']], look)}
-    <p class="soft small">${settings.hide ? `The first and last ${settings.hide} m of the route are left out, so the picture does not show where you live. You can change this in Settings.` : 'The whole route is in the picture, with its start and end.'}</p>
+  openDlg(`<h2>Share picture</h2><img alt="Your picture to share" id="pic">${pick('size', [['post', 'Post'], ['story', 'Story']], settings.size, 'half')}${pick('look', [['night', 'Night'], ['blue', 'Blue'], ['yellow', 'Yellow']], look)}
+    ${p.text ? `<p class="soft small">${esc(p.text)}</p>` : ''}
     <div class="row"><button type="button" class="btn" id="send" disabled>Share or save</button><button type="button" class="btn plain" id="photo">Use my photo</button></div><div class="row gap"><button type="button" class="btn plain" data-close>Close</button></div>`, () => { URL.revokeObjectURL(url); photo?.close?.(); });
-  const F = '"Barlow Condensed"', B = 'Barlow';
   async function paint() {
     const my = ++turn; $('#send').disabled = true;
     await Promise.all([document.fonts.load(`600 90px ${F}`), document.fonts.load(`600 40px ${B}`), document.fonts.load(`400 40px ${B}`)]).catch(() => {});
     if (my !== turn || !$('#pic')) return;
-    const c = document.createElement('canvas'); c.width = 1080; c.height = 1350; const x = c.getContext('2d'), [bg, line, ink, soft] = photo ? ['#10151c', '#ffcf1f', '#fff', '#e3e9f0'] : looks[look];
-    x.fillStyle = bg; x.fillRect(0, 0, 1080, 1350);
-    if (photo) { const k = Math.max(1080 / photo.width, 1350 / photo.height), w = photo.width * k, h = photo.height * k; x.drawImage(photo, (1080 - w) / 2, (1350 - h) / 2, w, h); const g = x.createLinearGradient(0, 0, 0, 1350); g.addColorStop(0, '#0009'); g.addColorStop(.3, '#0003'); g.addColorStop(.55, '#0005'); g.addColorStop(1, '#000d'); x.fillStyle = g; x.fillRect(0, 0, 1080, 1350); }
-    x.fillStyle = ink; x.textBaseline = 'alphabetic'; x.font = `600 46px ${B}`; let name = a.name; while (x.measureText(name).width > 760 && name.length > 4) name = name.slice(0, -2).trimEnd() + '…'; x.fillText(name, 72, 118);
-    x.font = `400 34px ${B}`; x.fillStyle = soft; x.fillText(day(a.start), 72, 168);
-    x.textAlign = 'right'; x.font = `600 46px ${B}`; x.fillStyle = line; x.fillText('Tara', 1008, 118); x.textAlign = 'left';
-    const segs = settings.hide ? Core.trimEnds(a.segs, settings.hide) : a.segs, f = fit(segs, 936, 640, 24, 3000);
-    x.strokeStyle = line; x.lineWidth = 14; x.lineCap = x.lineJoin = 'round'; for (const g of f) { x.beginPath(); g.forEach((p, i) => x[i ? 'lineTo' : 'moveTo'](72 + p[0], 215 + p[1])); x.stroke(); }
-    if (!f.length) { x.font = `400 34px ${B}`; x.fillStyle = soft; x.fillText('Route hidden', 72, 540); }
-    x.fillStyle = ink; x.font = `600 230px ${F}`; const d = Core.km(a.sum.dist); x.fillText(d, 64, 1095); const w = x.measureText(d).width; x.font = `600 70px ${F}`; x.fillText('km', 64 + w + 18, 1095);
-    const r = avg(a), cells = [[Core.clock(a.sum.moving), 'Moving time'], [r.v + ' ' + r.u, Core.SPORTS[a.sport].pace ? 'Pace' : 'Average'], ...(a.sum.hasAlt && a.sum.gain ? [[a.sum.gain + ' m', 'Climb']] : [])];
-    cells.forEach(([v, l], i) => { x.fillStyle = ink; x.font = `600 74px ${F}`; x.fillText(v, 72 + i * 330, 1218); x.fillStyle = soft; x.font = `400 32px ${B}`; x.fillText(l, 72 + i * 330, 1266); });
+    // In a Story, the app covers the top and bottom with its own buttons, so nothing important goes there
+    const story = settings.size === 'story', W = 1080, H = story ? 1920 : 1350, head = story ? 300 : 118, foot = story ? 1410 : 1095;
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'), col = photo ? ['#10151c', '#ffcf1f', '#ffffff', '#e3e9f0', '#ffffff40'] : LOOKS[look], [bg, line, ink, soft] = col;
+    x.fillStyle = bg; x.fillRect(0, 0, W, H);
+    if (photo) { const k = Math.max(W / photo.width, H / photo.height), w = photo.width * k, h = photo.height * k; x.drawImage(photo, (W - w) / 2, (H - h) / 2, w, h); const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0009'); g.addColorStop(.3, '#0004'); g.addColorStop(.55, '#0006'); g.addColorStop(1, '#000d'); x.fillStyle = g; x.fillRect(0, 0, W, H); }
+    x.fillStyle = ink; x.font = `600 46px ${B}`; let name = p.title; while (x.measureText(name).width > 760 && name.length > 4) name = [...name].slice(0, -2).join('').trimEnd() + '…'; x.fillText(name, 72, head);
+    x.font = `400 34px ${B}`; x.fillStyle = soft; x.fillText(p.sub, 72, head + 50);
+    x.textAlign = 'right'; x.font = `600 46px ${B}`; x.fillStyle = line; x.fillText('Tara', 1008, head); x.textAlign = 'left';
+    p.art(x, { x: 72, y: head + 97, w: 936, h: foot - 240 - head - 97 }, col);
+    x.fillStyle = ink; x.font = `600 230px ${F}`; const d = Core.km(p.big, p.digits ?? 2); x.fillText(d, 64, foot); const w = x.measureText(d).width; x.font = `600 70px ${F}`; x.fillText('km', 64 + w + 18, foot);
+    p.cells.forEach(([v, l], i) => { x.fillStyle = ink; x.font = `600 74px ${F}`; x.fillText(v, 72 + i * 330, foot + 123); x.fillStyle = soft; x.font = `400 32px ${B}`; x.fillText(l, 72 + i * 330, foot + 171); });
     c.toBlob(b => { if (my !== turn || !$('#pic')) return; blob = b; URL.revokeObjectURL(url); url = URL.createObjectURL(b); $('#pic').src = url; $('#send').disabled = false; }, 'image/png');
   }
-  wirePick($('[data-pick=look]'), v => { look = v; photo = null; paint(); });
+  wirePick($('[data-pick=size]', dlg), v => { settings.size = v; saveSettings(); paint(); });
+  wirePick($('[data-pick=look]', dlg), v => { look = v; photo = null; paint(); });
   $('#photo').onclick = () => chooseFile('image/*', async file => { try { photo = await createImageBitmap(file); paint(); } catch { note('This photo could not be opened.'); } });
-  $('#send').onclick = () => blob && give(blob, fileName(a) + '.png');
+  $('#send').onclick = () => blob && give(blob, `${p.file}${settings.size === 'story' ? '-story' : ''}.png`);
   paint();
+}
+function shareAct(a) {
+  const r = avg(a);
+  sharePic({
+    title: a.name, sub: day(a.start), big: a.sum.dist, file: fileName(a),
+    cells: [[Core.clock(a.sum.moving), 'Moving time'], [r.v + ' ' + r.u, Core.SPORTS[a.sport].pace ? 'Pace' : 'Average'], ...(a.sum.hasAlt && a.sum.gain ? [[a.sum.gain + ' m', 'Climb']] : [])],
+    text: settings.hide ? `The first and last ${settings.hide} m of the route are left out, so the picture does not show where you live. You can change this in Settings.` : 'The whole route is in the picture, with its start and end.',
+    art(x, b, [, line, , soft]) {
+      const f = fit(settings.hide ? Core.trimEnds(a.segs, settings.hide) : a.segs, b.w, b.h, 24, 3000);
+      x.strokeStyle = line; x.lineWidth = 14; x.lineCap = x.lineJoin = 'round'; for (const g of f) { x.beginPath(); g.forEach((q, i) => x[i ? 'lineTo' : 'moveTo'](b.x + q[0], b.y + q[1])); x.stroke(); }
+      if (!f.length) { x.font = `400 34px ${B}`; x.fillStyle = soft; x.fillText('Route hidden', b.x, b.y + b.h / 2); }
+    },
+  });
+}
+// Distance for each day, Monday first
+function weekDays(list, at) { const d = Array(7).fill(0); for (const a of list) if (Core.weekStart(a.start) === at) d[(new Date(a.start).getDay() + 6) % 7] += a.sum.dist; return d; }
+function shareWeek(w, list, kind) {
+  const days = weekDays(list, w.at), top = Math.max(...days, 1);
+  sharePic({
+    title: 'My week', sub: `${short(w.at)} to ${short(new Date(w.at).setDate(new Date(w.at).getDate() + 6))}${kind ? `, ${kind}s` : ''}`, big: w.dist, digits: 1, file: `tara-week-${isoDay(w.at)}`,
+    cells: [[String(w.n), w.n === 1 ? 'Activity' : 'Activities'], [long(w.moving).replace(' h ', 'h ').replace(' min', 'm'), 'Moving time'], ...(w.gain ? [[w.gain + ' m', 'Climb']] : [])],
+    art(x, b, [, line, ink, soft, off]) {
+      const step = b.w / 7, wide = step - 26, base = b.y + b.h - 58, room = b.h - 58 - 62; x.textAlign = 'center';
+      days.forEach((d, i) => {
+        const h = d ? Math.max(14, d / top * room) : 6, mid = b.x + step * i + step / 2;
+        x.fillStyle = d ? line : off; x.beginPath(); x.roundRect(mid - wide / 2, base - h, wide, h, Math.min(12, h / 2)); x.fill();
+        if (d) { x.fillStyle = ink; x.font = `600 46px ${F}`; x.fillText(Core.km(d, 1), mid, base - h - 16); }
+        x.fillStyle = soft; x.font = `400 34px ${B}`; x.fillText('MTWTFSS'[i], mid, base + 48);
+      });
+      x.textAlign = 'left';
+    },
+  });
 }
 
 /* ---------- Progress ---------- */
@@ -428,13 +461,14 @@ function progress() {
   const m0 = new Date(now.getFullYear(), now.getMonth(), 1).getTime(), y0 = new Date(now.getFullYear(), 0, 1).getTime(), totals = [['This month', sum(list.filter(a => a.start >= m0))], ['This year', sum(list.filter(a => a.start >= y0))], ['All time', sum(list)]];
   const best = view === 'all' ? [] : Core.EFFORTS.filter(e => rec.best[e[0]] && (view !== 'ride' || e[0] >= 5000));
   page.innerHTML = `<header class="top"><h1>Progress</h1></header>${pick('view', [['all', 'All'], ...sportOpts], view, 'four')}
-  ${list.length ? `<section class="card"><h2>Last 12 weeks</h2><p class="readout" id="wkText"></p><svg class="chart" viewBox="0 0 ${W} 190" role="group" aria-label="Distance per week">${ws.map((w, i) => { const h = w.dist / top * 150; return `<g class="wk ${i === 11 ? 'on' : ''}" data-i="${i}" tabindex="0" role="button" aria-label="${weekText(w)}"><rect x="${i * B}" y="0" width="${B}" height="190" fill="transparent"/><rect x="${i * B + B * .1}" y="164" width="${B * .8}" height="2" fill="var(--line)"/><rect class="b" x="${i * B + B * .1}" y="${164 - h}" width="${B * .8}" height="${h}" rx="3"/></g>`; }).join('')}<text x="${B * .1}" y="185">${short(ws[0].at)}</text><text x="${W - B * .1}" y="185" text-anchor="end">This week</text></svg></section>
+  ${list.length ? `<section class="card"><h2>Last 12 weeks</h2><p class="readout" id="wkText"></p><svg class="chart" viewBox="0 0 ${W} 190" role="group" aria-label="Distance per week">${ws.map((w, i) => { const h = w.dist / top * 150; return `<g class="wk ${i === 11 ? 'on' : ''}" data-i="${i}" tabindex="0" role="button" aria-label="${weekText(w)}"><rect x="${i * B}" y="0" width="${B}" height="190" fill="transparent"/><rect x="${i * B + B * .1}" y="164" width="${B * .8}" height="2" fill="var(--line)"/><rect class="b" x="${i * B + B * .1}" y="${164 - h}" width="${B * .8}" height="${h}" rx="3"/></g>`; }).join('')}<text x="${B * .1}" y="185">${short(ws[0].at)}</text><text x="${W - B * .1}" y="185" text-anchor="end">This week</text></svg><div class="row gap"><button type="button" class="btn plain" id="shareWeek">Share picture of this week</button></div></section>
   <section class="card"><h2 style="margin-bottom:6px">Totals</h2><table>${totals.map(([l, t]) => `<tr><th scope="row">${l}<br><span class="soft small">${t.n} ${t.n === 1 ? 'activity' : 'activities'}, ${long(t.t)}</span></th><td><b class="num">${Core.km(t.d, 1)}</b> km</td></tr>`).join('')}</table></section>
   <section class="card"><h2 style="margin-bottom:6px">Your records</h2><table>${best.map(e => `<tr><th scope="row"><a href="#/a/${esc(rec.best[e[0]].a.id)}">${e[1]}</a><br><span class="soft small">${day(rec.best[e[0]].a.start)}</span></th><td><b class="num">${Core.clock(rec.best[e[0]].s)}</b></td></tr>`).join('')}
     ${rec.longest ? `<tr><th scope="row"><a href="#/a/${esc(rec.longest.id)}">Longest</a><br><span class="soft small">${day(rec.longest.start)}</span></th><td><b class="num">${Core.km(rec.longest.sum.dist)}</b> km</td></tr>` : ''}${rec.climb ? `<tr><th scope="row"><a href="#/a/${esc(rec.climb.id)}">Most climbing</a><br><span class="soft small">${day(rec.climb.start)}</span></th><td><b class="num">${rec.climb.sum.gain}</b> m</td></tr>` : ''}</table>${view === 'all' ? '<p class="soft small gap">Choose Run, Ride or Walk to see your fastest times.</p>' : ''}</section>`
     : `<section class="card empty"><h2>${mine.length ? `No ${view}s yet` : 'Nothing to compare yet'}</h2><p class="soft">Save an activity, and your weeks, totals and records show here.</p><div class="row"><a class="btn" href="#/record">Record</a></div></section>`}`;
   wirePick($('[data-pick=view]'), v => { view = v; progress(); $(`[data-pick=view] [data-v=${v}]`).focus(); });
-  const txt = $('#wkText'); if (!txt) return; const show = i => { txt.textContent = weekText(ws[i]); $$('.wk').forEach((g, j) => g.classList.toggle('on', i === j)); }; show(11);
+  const txt = $('#wkText'); if (!txt) return; let cur = 11; const show = i => { cur = i; txt.textContent = weekText(ws[i]); const b = $('#shareWeek'); b.disabled = !ws[i].n; b.textContent = ws[i].n ? 'Share picture of this week' : 'Nothing to share for this week'; $$('.wk').forEach((g, j) => g.classList.toggle('on', i === j)); }; show(11);
+  $('#shareWeek').onclick = () => shareWeek(ws[cur], list, view === 'all' ? '' : view);
   $$('.wk').forEach((g, i) => { g.onclick = () => show(i); g.onfocus = () => show(i); });
 }
 const short = ms => new Date(ms).toLocaleDateString('en', { month: 'short', day: 'numeric' });
